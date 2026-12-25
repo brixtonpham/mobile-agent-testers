@@ -47,14 +47,30 @@ if (($secrets -notcontains "CLAUDE_CODE_OAUTH_TOKEN") -and ($secrets -notcontain
   do { $choice = Read-Host "Choose 1 or 2" } while (($choice -ne "1") -and ($choice -ne "2"))
   $name = if ($choice -eq "2") { "ANTHROPIC_API_KEY" } else { "CLAUDE_CODE_OAUTH_TOKEN" }
   $prefix = if ($choice -eq "2") { "sk-ant-api" } else { "sk-ant-oat" }
-  do {
+  $kind = if ($choice -eq "2") { "Anthropic API key" } else { "token from claude setup-token" }
+  if (($choice -eq "1") -and -not (Get-Command claude -ErrorAction SilentlyContinue)) {
+    Write-Host "Claude Code is not installed here: npm install -g @anthropic-ai/claude-code, then claude setup-token"
+  }
+  while ($true) {
     $secure = Read-Host "Paste it (hidden)" -AsSecureString
     $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-    try { $plain = ([Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)).Trim() }
+    try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr) -replace '\s', '' }
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
-    if (-not $plain) { Write-Host "Nothing pasted, try again." }
-  } while (-not $plain)
-  if (-not $plain.StartsWith($prefix)) { Write-Host "Warning: it does not start with $prefix." }
+    if (-not $plain) { Write-Host "Nothing pasted, try again."; continue }
+    if (-not $plain.StartsWith($prefix)) { Write-Host "Warning: it does not start with $prefix, like a $kind does." }
+    if ($choice -eq "2") {
+      # free endpoint, no tokens used; the key goes in a request header, not on a command line
+      $status = 0
+      try {
+        $status = [int](Invoke-WebRequest -Uri "https://api.anthropic.com/v1/models" -Headers @{ "x-api-key" = $plain; "anthropic-version" = "2023-06-01" } -TimeoutSec 15 -UseBasicParsing -ErrorAction Stop).StatusCode
+      } catch {
+        if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+      }
+      if (($status -eq 401) -or ($status -eq 403)) { Write-Host "Anthropic refused this key ($status): paste another one."; continue }
+      if ($status -eq 200) { Write-Host "Key checked with Anthropic." }
+    }
+    break
+  }
   $plain | gh secret set $name
   Remove-Variable plain
   Write-Host "Secret $name set"
@@ -68,3 +84,5 @@ Write-Host "Done. Run the demo (2 Android + 2 iOS testers on the demo app, about
 Write-Host "  gh workflow run agent-testers.yml"
 Write-Host "Follow it:"
 Write-Host "  gh run watch"
+Write-Host "Then download and decrypt the reports:"
+Write-Host "  bash scripts/collect.sh (gh run list --workflow agent-testers.yml -L 1 --json databaseId -q '.[0].databaseId')"
